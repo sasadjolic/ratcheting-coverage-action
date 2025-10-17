@@ -1,0 +1,124 @@
+name: "Ratcheting Code Coverage Action"
+description: ""
+
+# Pre-Requisites
+# This action expects that your project:
+# - Uses 'npm run test' to run tests that produce a coverage file in the Cobertura XML format
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path_to_cobertura_xml:
+    description: "Provide the location to the coverage file in Cobertura XML format. Defaults to coverage.xml in the root of your GitHub repository."
+    required: false
+    default: "coverage.xml"
+
+outputs:
+  passed:
+    description: "Set to 'true' if code coverage is above the threshold and 'false' if not."
+    value: ${{ steps.set-report-output.outputs.report }}
+
+runs:
+  using: "composite"
+  steps:
+
+    ### Install dependencies
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+
+    - name: Install pycobertura
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install pycobertura==4.1.0
+        python -m pip install diff-cover==9.7.1
+
+    ### Calculate coverage for the code in the base branch
+
+    - name: Checkout base code
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event.pull_request.base.ref }}
+        path: base
+
+    - name: Install dependencies
+      shell: bash
+      run: npm clean-install
+      working-directory: ./base
+
+    - name: Run coverage tests on base
+      shell: bash
+      run: npm run test
+      working-directory: ./base
+
+    ### Calculate coverage for the code in the PR
+
+    - name: Checkout PR code
+      uses: actions/checkout@v4
+      with:
+        path: head
+        fetch-depth: 0
+
+    - name: Install dependencies
+      shell: bash
+      run: npm clean-install
+      working-directory: ./head
+
+    - name: Run tests on the head
+      shell: bash
+      run: npm run test
+      working-directory: ./head
+
+    ### Check minimum coverage thresholds
+
+    - name: Check project coverage
+      shell: bash
+      run: |
+        if python ${{ github.action_path }}/coverage-project.py base/${{ inputs.path_to_cobertura_xml }} head/${{ inputs.path_to_cobertura_xml }} project-coverage.md; then
+          cat project-coverage.md
+          echo -e "\033[32m✅ Project coverage policy PASSED\033[0m"
+        else
+          cat project-coverage.md
+          echo -e "\033[31m❌ Project coverage policy FAILED\033[0m"
+          exit 1
+        fi
+
+    - name: Check PR coverage
+      if: ${{ success() || failure() }}
+      shell: bash
+      run: coverage-diff.sh ${{ inputs.path_to_cobertura_xml }}
+
+    - name: Generate badge, if coverage passed
+      if: ${{ success() }}
+      shell: bash
+      run: echo -e "![Code Coverage OK](https://img.shields.io/badge/Code%20Coverage-OK-green)\n\n" >> coverage.md
+
+    - name: Generate badge, if coverage failed
+      if: ${{ failure() }}
+      shell: bash
+      run: echo -e "![Code Coverage FAILED](https://img.shields.io/badge/Code%20Coverage-FAILED-red)\n\n" >> coverage.md
+
+    - name: Generate coverage results
+      if: ${{ success() || failure() }}
+      shell: bash
+      run: |
+        cat project-coverage.md >> coverage.md
+        cat head/diff-coverage.md >> coverage.md
+
+    ### Display coverage results
+
+    - name: Post coverage report as a comment on the PR
+      uses: marocchino/sticky-pull-request-comment@v2
+      if: ${{ (success() || failure()) && github.event_name == 'pull_request' }}
+      with:
+        path: coverage.md
